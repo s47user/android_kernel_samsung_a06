@@ -1661,7 +1661,14 @@ static ssize_t hs03s_torch_store(struct device *dev,struct device_attribute *att
 	fl_arg.ct_id = 1;
 	fl_arg.type_id = 1;
 
-    // pr_err("[hs03s E] hs03s set torch level is", hs03s_torch_level);
+	/* If level is 0 or "0" is written, turn off the hardware flashlight cleanly */
+	if (hs03s_torch_level == 0) {
+		fl_arg.arg = 0;
+		ret = k_hs03s_flashlight_ioctl(NULL, FLASH_IOC_SET_ONOFF, (unsigned long)&fl_arg);
+		pr_info("[hs03s] hs03s set torch OFF ret = %d\n", ret);
+		return len;
+	}
+
 	switch(hs03s_torch_level)
     {
         case 1001:
@@ -1684,7 +1691,7 @@ static ssize_t hs03s_torch_store(struct device *dev,struct device_attribute *att
             set_torch_level = 6;
             break;
         default:
-            set_torch_level = 3;
+            set_torch_level = (hs03s_torch_level > 0 && hs03s_torch_level <= 6) ? hs03s_torch_level : 3;
             break;
     }
 
