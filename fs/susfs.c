@@ -947,6 +947,37 @@ void susfs_on_post_fs_data(void)
 #endif
 }
 
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+int susfs_add_sus_map(struct st_susfs_sus_map* __user user_info) {
+	struct st_susfs_sus_map info = {0};
+	struct path path;
+	struct inode *inode = NULL;
+	int err = 0;
+
+	if (copy_from_user(&info, user_info, sizeof(info)))
+		return -EFAULT;
+
+	err = kern_path(info.target_pathname, LOOKUP_FOLLOW, &path);
+	if (err) {
+		SUSFS_LOGE("failed opening file '%s'\n", info.target_pathname);
+		return err;
+	}
+
+	inode = d_backing_inode(path.dentry);
+	if (!inode || !inode->i_mapping) {
+		SUSFS_LOGE("inode || inode->i_mapping is NULL\n");
+		err = -ENOENT;
+		goto out_path_put_path;
+	}
+
+	set_bit(AS_FLAGS_SUS_MAP, &inode->i_mapping->flags);
+	SUSFS_LOGI("pathname: '%s', is flagged as AS_FLAGS_SUS_MAP\n", info.target_pathname);
+out_path_put_path:
+	path_put(&path);
+	return err;
+}
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MAP
+
 int susfs_handle_prctl(int option, unsigned long arg2, unsigned long arg3,
 		       unsigned long arg4, unsigned long arg5)
 {
@@ -1122,6 +1153,9 @@ int susfs_handle_prctl(int option, unsigned long arg2, unsigned long arg3,
 #ifdef CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT
 		enabled_features |= (1 << 14);
 #endif
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+		enabled_features |= (1 << 15);
+#endif
 		if (copy_to_user((void __user *)arg3, &enabled_features, sizeof(enabled_features)))
 			return -EFAULT;
 		if (arg5 && copy_to_user((void __user *)arg5, &error, sizeof(error)))
@@ -1156,6 +1190,17 @@ int susfs_handle_prctl(int option, unsigned long arg2, unsigned long arg3,
 		if (!access_ok(VERIFY_READ, (void __user *)arg3, sizeof(struct st_sus_su)))
 			return -EFAULT;
 		error = susfs_sus_su((struct st_sus_su __user *)arg3);
+		if (arg5 && copy_to_user((void __user *)arg5, &error, sizeof(error)))
+			return -EFAULT;
+		return 0;
+	}
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+	case CMD_SUSFS_ADD_SUS_MAP: {
+		int error;
+		if (!access_ok(VERIFY_READ, (void __user *)arg3, sizeof(struct st_susfs_sus_map)))
+			return -EFAULT;
+		error = susfs_add_sus_map((struct st_susfs_sus_map __user *)arg3);
 		if (arg5 && copy_to_user((void __user *)arg5, &error, sizeof(error)))
 			return -EFAULT;
 		return 0;
