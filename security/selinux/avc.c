@@ -171,6 +171,11 @@ static void avc_dump_av(struct audit_buffer *ab, u16 tclass, u32 av)
  * @tsid: target security identifier
  * @tclass: target security class
  */
+#ifdef CONFIG_KSU_SUSFS
+extern u32 susfs_ksu_sid;
+extern struct static_key_false susfs_is_avc_log_spoofing_enabled;
+#endif
+
 static void avc_dump_query(struct audit_buffer *ab, struct selinux_state *state,
 			   u32 ssid, u32 tsid, u16 tclass)
 {
@@ -186,6 +191,14 @@ static void avc_dump_query(struct audit_buffer *ab, struct selinux_state *state,
 		kfree(scontext);
 	}
 
+#ifdef CONFIG_KSU_SUSFS
+	if (static_branch_unlikely(&susfs_is_avc_log_spoofing_enabled)) {
+		if (unlikely(susfs_ksu_sid && tsid == susfs_ksu_sid)) {
+			audit_log_format(ab, " tcontext=%s", "u:r:priv_app:s0:c512,c768");
+			goto susfs_skip_tsid;
+		}
+	}
+#endif
 	rc = security_sid_to_context(state, tsid, &scontext, &scontext_len);
 	if (rc)
 		audit_log_format(ab, " tsid=%d", tsid);
@@ -193,6 +206,9 @@ static void avc_dump_query(struct audit_buffer *ab, struct selinux_state *state,
 		audit_log_format(ab, " tcontext=%s", scontext);
 		kfree(scontext);
 	}
+#ifdef CONFIG_KSU_SUSFS
+susfs_skip_tsid:
+#endif
 
 	BUG_ON(!tclass || tclass >= ARRAY_SIZE(secclass_map));
 	audit_log_format(ab, " tclass=%s", secclass_map[tclass-1].name);
