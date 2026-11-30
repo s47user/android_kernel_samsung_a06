@@ -13,7 +13,7 @@
 #include <linux/syscalls.h>
 #endif
 
-#include "kernel_umount.h"
+#include "feature/kernel_umount.h"
 #include "klog.h" // IWYU pragma: keep
 #include "policy/allowlist.h"
 #include "selinux/selinux.h"
@@ -124,6 +124,10 @@ static void umount_tw_func(struct callback_head *cb)
         try_umount(entry->umountable, entry->flags);
     }
     up_read(&mount_list_lock);
+
+#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT
+    susfs_try_umount_all(current_uid().val);
+#endif
 
 	revert_creds(saved);
 

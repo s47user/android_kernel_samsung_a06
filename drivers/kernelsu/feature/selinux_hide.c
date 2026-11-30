@@ -503,7 +503,7 @@ static int selinux_hide_set(u64 v)
 }
 
 static const struct ksu_feature_handler selinux_hide_handler = {
-    .feature_id = KSU_FEATURE_SELINUX_HIDE_STATUS,
+    .feature_id = KSU_FEATURE_SELINUX_HIDE,
     .name = "selinux_hide",
     .get_handler = selinux_hide_get,
     .set_handler = selinux_hide_set,
@@ -570,7 +570,7 @@ void __init ksu_selinux_hide_init(void)
 
 void __exit ksu_selinux_hide_exit(void)
 {
-    ksu_unregister_feature_handler(KSU_FEATURE_SELINUX_HIDE_STATUS);
+    ksu_unregister_feature_handler(KSU_FEATURE_SELINUX_HIDE);
 
     mutex_lock(&ksu_hide_list_mutex);
     ksu_rcu_replace(&ksu_hide_type_list, NULL);

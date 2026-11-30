@@ -49,15 +49,28 @@ config KSU_MANUAL_HOOK
 	help
 	  Enable manual hook support.
 
+choice
+	prompt "KernelSU dynamic hook mode"
+	depends on KSU && !KSU_MANUAL_HOOK
+	default KSU_KPROBES_HOOK
+
 config KSU_KPROBES_HOOK
 	bool "KernelSU tracepoint+kretprobe hook"
-	depends on KSU && !KSU_MANUAL_HOOK
 	depends on KRETPROBES && KPROBES && HAVE_SYSCALL_TRACEPOINTS
-	default y if KPROBES && KRETPROBES && HAVE_SYSCALL_TRACEPOINTS
-	default y if !KSU_MANUAL_HOOK
 	help
 	  Enable KPROBES, KRETPROBES and TRACEPOINT hook for KernelSU core.
 	  This should not be used on kernel below 5.10.
+
+config KSU_SYSCALL_TABLE_HOOK
+	bool "KernelSU syscall table patching hook"
+	depends on ARM64 || X86_64
+	help
+	  Patch sys_call_table entries directly to hook syscalls without
+	  kprobes or tracepoints. Intended for non-GKI kernels where kprobes
+	  are unavailable or non-functional.
+	  Requires kernel >= 4.17 (pt_regs-based syscall ABI).
+
+endchoice
 
 menu "KernelSU - SUSFS"
 config KSU_SUSFS
@@ -74,8 +87,6 @@ config KSU_SUSFS_SUS_PATH
     default y
     help
         - Allow hiding the user-defined path and all its sub-paths from various system calls.
-        - Includes temp fix for the leaks of app path in /sdcard/Android/data directory.
-        - Effective only on zygote spawned user app process.
 
 config KSU_SUSFS_SUS_MOUNT
     bool "Enable to hide suspicious mounts"
@@ -83,7 +94,6 @@ config KSU_SUSFS_SUS_MOUNT
     default y
     help
         - Allow hiding the user-defined mount paths from /proc/self/[mounts|mountinfo|mountstat].
-        - Effective on all processes for hiding mount entries.
 
 config KSU_SUSFS_SUS_KSTAT
     bool "Enable to spoof suspicious kstat"
@@ -91,7 +101,6 @@ config KSU_SUSFS_SUS_KSTAT
     default y
     help
         - Allow spoofing the kstat of user-defined file/directory.
-        - Effective only on zygote spawned user app process.
 
 config KSU_SUSFS_SUS_OVERLAYFS
     bool "Enable to automatically spoof kstat and kstatfs for overlayed files/directories"
