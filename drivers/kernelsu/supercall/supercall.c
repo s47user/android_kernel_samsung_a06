@@ -15,60 +15,109 @@
 #include "uapi/supercall.h"
 #include "supercall/internal.h"
 #include "arch.h"
+#include "util.h"
 #include "klog.h" // IWYU pragma: keep
 #include "manager/manager_identity.h"
+#include "compat/kernel_compat.h"
 
 #include "sulog/event.h"
-#ifdef CONFIG_KSU_SUSFS
-#include <linux/susfs.h>
-#endif
 
 uint32_t ksuver_override = 0;
 
+#define KSU_DRIVER_PERMISSION_SU_SESSION (1UL << 0)
+
+struct ksu_driver_context {
+    unsigned long permissions;
+};
+
+struct ksu_install_fd_tw {
+    struct callback_head cb;
+    int __user *outp;
+};
+
 static int anon_ksu_release(struct inode *inode, struct file *filp)
 {
-	pr_info("ksu fd released\n");
-	return 0;
+    kfree(filp->private_data);
+    pr_info("ksu fd released\n");
+    return 0;
 }
 
 static long anon_ksu_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
-    return ksu_supercall_handle_ioctl(cmd, (void __user *)arg);
+    return ksu_supercall_handle_ioctl(filp, cmd, (void __user *)arg);
 }
 
 static const struct file_operations anon_ksu_fops = {
-	.owner = THIS_MODULE,
-	.unlocked_ioctl = anon_ksu_ioctl,
-	.compat_ioctl = anon_ksu_ioctl,
-	.release = anon_ksu_release,
+    .owner = THIS_MODULE,
+    .unlocked_ioctl = anon_ksu_ioctl,
+    .compat_ioctl = anon_ksu_ioctl,
+    .release = anon_ksu_release,
 };
+
+static int ksu_install_fd_with_permissions(unsigned int fd_flags, unsigned long permissions)
+{
+    struct ksu_driver_context *context;
+    struct file *filp;
+    const char *name;
+    int fd;
+
+    context = kzalloc(sizeof(*context), GFP_KERNEL);
+    if (!context)
+        return -ENOMEM;
+
+    context->permissions = permissions;
+    name = permissions & KSU_DRIVER_PERMISSION_SU_SESSION ? "[ksu_driver_su]" : "[ksu_driver]";
+
+    fd = get_unused_fd_flags(fd_flags);
+    if (fd < 0) {
+        pr_err("ksu_install_fd: failed to get unused fd\n");
+        kfree(context);
+        return fd;
+    }
+
+    filp = anon_inode_getfile(name, &anon_ksu_fops, context, O_RDWR);
+    if (IS_ERR(filp)) {
+        pr_err("ksu_install_fd: failed to create anon inode file\n");
+        put_unused_fd(fd);
+        kfree(context);
+        return PTR_ERR(filp);
+    }
+
+    fd_install(fd, filp);
+    pr_info("ksu fd installed: %d for pid %d\n", fd, current->pid);
+    return fd;
+}
 
 int ksu_install_fd(void)
 {
-	struct file *filp;
-	int fd;
+    return ksu_install_fd_with_permissions(O_CLOEXEC, 0);
+}
 
-	// Get unused fd
-	fd = get_unused_fd_flags(O_CLOEXEC);
-	if (fd < 0) {
-		pr_err("ksu_install_fd: failed to get unused fd\n");
-		return fd;
-	}
+int ksu_install_su_fd(void)
+{
+    // This descriptor must be installed after the exec into ksud.
+    return ksu_install_fd_with_permissions(O_CLOEXEC, KSU_DRIVER_PERMISSION_SU_SESSION);
+}
 
-	// Create anonymous inode file
-	filp = anon_inode_getfile("[ksu_driver]", &anon_ksu_fops, NULL, O_RDWR | O_CLOEXEC);
-	if (IS_ERR(filp)) {
-		pr_err("ksu_install_fd: failed to create anon inode file\n");
-		put_unused_fd(fd);
-		return PTR_ERR(filp);
-	}
+bool ksu_is_su_session_fd(const struct file *filp)
+{
+    const struct ksu_driver_context *context = filp->private_data;
 
-	// Install fd
-	fd_install(fd, filp);
+    return context && (context->permissions & KSU_DRIVER_PERMISSION_SU_SESSION);
+}
 
-	pr_info("ksu fd installed: %d for pid %d\n", fd, current->pid);
+static void ksu_install_fd_tw_func(struct callback_head *cb)
+{
+    struct ksu_install_fd_tw *tw = container_of(cb, struct ksu_install_fd_tw, cb);
+    int fd = ksu_install_fd();
 
-	return fd;
+    pr_info("[%d] install ksu fd: %d\n", current->pid, fd);
+    if (copy_to_user(tw->outp, &fd, sizeof(fd))) {
+        pr_err("install ksu fd reply err\n");
+        ksu_close_fd(fd);
+    }
+
+    kfree(tw);
 }
 
 int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,
@@ -82,137 +131,30 @@ int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,
 		magic2);
 #endif
 
-#ifdef CONFIG_KSU_SUSFS
-    // If magic2 is susfs and current process is root
-    if (magic2 == SUSFS_MAGIC && current_uid().val == 0) {
-#ifdef CONFIG_KSU_SUSFS_SUS_PATH
-        if (cmd == CMD_SUSFS_ADD_SUS_PATH) {
-            susfs_add_sus_path((struct st_susfs_sus_path __user *)*arg);
-            return 0;
-        }
-#endif
-#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-        if (cmd == CMD_SUSFS_ADD_SUS_MOUNT) {
-            susfs_add_sus_mount((struct st_susfs_sus_mount __user *)*arg);
-            return 0;
-        }
-#endif
-#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
-        if (cmd == CMD_SUSFS_ADD_SUS_KSTAT || cmd == CMD_SUSFS_ADD_SUS_KSTAT_STATICALLY) {
-            susfs_add_sus_kstat((struct st_susfs_sus_kstat __user *)*arg);
-            return 0;
-        }
-        if (cmd == CMD_SUSFS_UPDATE_SUS_KSTAT) {
-            susfs_update_sus_kstat((struct st_susfs_sus_kstat __user *)*arg);
-            return 0;
-        }
-#endif
-#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT
-        if (cmd == CMD_SUSFS_ADD_TRY_UMOUNT) {
-            susfs_add_try_umount((struct st_susfs_try_umount __user *)*arg);
-            return 0;
-        }
-        if (cmd == CMD_SUSFS_RUN_UMOUNT_FOR_CURRENT_MNT_NS) {
-            susfs_run_try_umount_for_current_mnt_ns();
-            return 0;
-        }
-#endif
-#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
-        if (cmd == CMD_SUSFS_SET_UNAME) {
-            susfs_set_uname((struct st_susfs_uname __user *)*arg);
-            return 0;
-        }
-#endif
-#ifdef CONFIG_KSU_SUSFS_ENABLE_LOG
-        if (cmd == CMD_SUSFS_ENABLE_LOG) {
-            susfs_set_log((bool)(uintptr_t)*arg);
-            return 0;
-        }
-#endif
-#ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
-        if (cmd == CMD_SUSFS_SET_CMDLINE_OR_BOOTCONFIG) {
-            susfs_set_cmdline_or_bootconfig((char __user *)*arg);
-            return 0;
-        }
-#endif
-#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
-        if (cmd == CMD_SUSFS_ADD_OPEN_REDIRECT) {
-            susfs_add_open_redirect((struct st_susfs_open_redirect __user *)*arg);
-            return 0;
-        }
-#endif
-        if (cmd == CMD_SUSFS_SHOW_ENABLED_FEATURES) {
-            u64 enabled_features = 0;
-#ifdef CONFIG_KSU_SUSFS_SUS_PATH
-            enabled_features |= (1 << 0);
-#endif
-#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-            enabled_features |= (1 << 1);
-#endif
-#ifdef CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT
-            enabled_features |= (1 << 2);
-#endif
-#ifdef CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT
-            enabled_features |= (1 << 3);
-#endif
-#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
-            enabled_features |= (1 << 4);
-#endif
-#ifdef CONFIG_KSU_SUSFS_SUS_OVERLAYFS
-            enabled_features |= (1 << 5);
-#endif
-#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT
-            enabled_features |= (1 << 6);
-#endif
-#ifdef CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT
-            enabled_features |= (1 << 7);
-#endif
-#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
-            enabled_features |= (1 << 8);
-#endif
-#ifdef CONFIG_KSU_SUSFS_ENABLE_LOG
-            enabled_features |= (1 << 9);
-#endif
-#ifdef CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
-            enabled_features |= (1 << 10);
-#endif
-#ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
-            enabled_features |= (1 << 11);
-#endif
-#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
-            enabled_features |= (1 << 12);
-#endif
-            if (copy_to_user((void __user *)*arg, &enabled_features, sizeof(enabled_features)))
-                pr_err("susfs: copy_to_user enabled_features failed\n");
-            return 0;
-        }
-        if (cmd == CMD_SUSFS_SHOW_VARIANT) {
-            int len = strlen(SUSFS_VARIANT);
-            if (copy_to_user((void __user *)*arg, SUSFS_VARIANT, len + 1))
-                pr_err("susfs: copy_to_user variant failed\n");
-            return 0;
-        }
-        if (cmd == CMD_SUSFS_SHOW_VERSION) {
-            int len = strlen(SUSFS_VERSION);
-            if (copy_to_user((void __user *)*arg, SUSFS_VERSION, len + 1))
-                pr_err("susfs: copy_to_user version failed\n");
-            return 0;
-        }
-        return 0;
-    }
-#endif
-
 	// Check if this is a request to install KSU fd
 	if (magic2 == KSU_INSTALL_MAGIC2) {
-		int fd = ksu_install_fd();
-		// downstream: dereference all arg usage!
-		if (copy_to_user((void __user *)*arg, &fd, sizeof(fd))) {
-			pr_err("install ksu fd reply err\n");
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)
-		close_fd(fd);
-#else
-		__close_fd(current->files, fd);
-#endif
+		struct ksu_install_fd_tw *tw;
+
+		/*
+		 * Every other command below guards on privilege; the fd install
+		 * did not, so any unprivileged app could hand itself a working
+		 * anon_ksu descriptor (and fingerprint the exact build through
+		 * the always_allow GET_INFO / CHECK_SAFEMODE ioctls).
+		 * Restrict to root, manager, and apps allowed for su.
+		 */
+		if (current_uid().val != 0 && !allowed_for_su())
+			return 0;
+
+		tw = kzalloc(sizeof(*tw), GFP_ATOMIC);
+		if (!tw)
+			return 0;
+
+		tw->outp = (int __user *)*arg;
+		tw->cb.func = ksu_install_fd_tw_func;
+
+		if (task_work_add(current, &tw->cb, TWA_RESUME)) {
+			kfree(tw);
+			pr_warn("install fd add task_work failed\n");
 		}
 		return 0;
 	}

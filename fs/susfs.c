@@ -13,10 +13,19 @@
 #include <linux/version.h>
 #include <linux/fdtable.h>
 #include <linux/statfs.h>
+#include <linux/jump_label.h>
+#include <linux/mutex.h>
+#include <linux/rcupdate.h>
+#include <linux/bitmap.h>
+#include <linux/security.h>
+#include <linux/string.h>
 #include <linux/susfs.h>
 #include "mount.h"
 
 static spinlock_t susfs_spin_lock;
+
+u32 susfs_ksu_sid = 0;
+DEFINE_STATIC_KEY_FALSE(susfs_is_avc_log_spoofing_enabled);
 
 extern bool susfs_is_current_ksu_domain(void);
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
@@ -945,6 +954,143 @@ void susfs_on_post_fs_data(void)
 	}
 	pr_info("susfs: susfs_is_auto_add_try_umount_for_bind_mount_enabled: %d\n", susfs_is_auto_add_try_umount_for_bind_mount_enabled);
 #endif
+	if (!susfs_ksu_sid) {
+		if (security_secctx_to_secid("u:r:su:s0", strlen("u:r:su:s0"), &susfs_ksu_sid))
+			susfs_ksu_sid = 0;
+	}
+}
+
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+int susfs_add_sus_map(struct st_susfs_sus_map* __user user_info) {
+	struct st_susfs_sus_map info = {0};
+	struct path path;
+	struct inode *inode = NULL;
+	int err = 0;
+
+	if (copy_from_user(&info, user_info, sizeof(info)))
+		return -EFAULT;
+
+	err = kern_path(info.target_pathname, LOOKUP_FOLLOW, &path);
+	if (err) {
+		SUSFS_LOGE("failed opening file '%s'\n", info.target_pathname);
+		return err;
+	}
+
+	inode = d_backing_inode(path.dentry);
+	if (!inode || !inode->i_mapping) {
+		SUSFS_LOGE("inode || inode->i_mapping is NULL\n");
+		err = -ENOENT;
+		goto out_path_put_path;
+	}
+
+	set_bit(AS_FLAGS_SUS_MAP, &inode->i_mapping->flags);
+	SUSFS_LOGI("pathname: '%s', is flagged as AS_FLAGS_SUS_MAP\n", info.target_pathname);
+out_path_put_path:
+	path_put(&path);
+	return err;
+}
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MAP
+
+/* priority uid filter */
+#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+struct susfs_priority_uid_filter_bitmap {
+	struct rcu_head rcu;
+	unsigned long bits[SUSFS_UID_FILTER_BITMAP_LEN];
+};
+
+static struct susfs_priority_uid_filter_bitmap __rcu *priority_uid_filter_bitmap;
+static DEFINE_MUTEX(susfs_mutex_lock_priority_uid_filter);
+
+int susfs_set_priority_uid_filter(struct st_susfs_priority_uid_filter *__user user_info)
+{
+	struct st_susfs_priority_uid_filter *info = NULL;
+	struct susfs_priority_uid_filter_bitmap *new_bitmap = NULL;
+	struct susfs_priority_uid_filter_bitmap *old_bitmap = NULL;
+	char *p, *token;
+	u32 uid;
+	int err = 0;
+
+	info = kzalloc(sizeof(*info), GFP_KERNEL);
+	if (!info)
+		return -ENOMEM;
+
+	if (copy_from_user(info, user_info, sizeof(*info))) {
+		err = -EFAULT;
+		goto out_free;
+	}
+	info->uid_strings[sizeof(info->uid_strings) - 1] = '\0';
+
+	new_bitmap = kzalloc(sizeof(*new_bitmap), GFP_KERNEL);
+	if (!new_bitmap) {
+		err = -ENOMEM;
+		goto out_free;
+	}
+
+	p = info->uid_strings;
+	while ((token = strsep(&p, ",")) != NULL) {
+		if (!*token)
+			continue;
+		if (kstrtou32(token, 10, &uid) == 0) {
+			u32 app_id = uid % 100000;
+			if (app_id >= SUSFS_UID_FILTER_MIN_UID &&
+			    app_id <= SUSFS_UID_FILTER_MAX_UID) {
+				set_bit(app_id - SUSFS_UID_FILTER_MIN_UID, new_bitmap->bits);
+				SUSFS_LOGI("uid '%u' added to priority_uid_filter_bitmap\n", uid);
+			}
+		}
+	}
+
+	mutex_lock(&susfs_mutex_lock_priority_uid_filter);
+	old_bitmap = rcu_dereference_protected(priority_uid_filter_bitmap,
+					       lockdep_is_held(&susfs_mutex_lock_priority_uid_filter));
+	rcu_assign_pointer(priority_uid_filter_bitmap, new_bitmap);
+	mutex_unlock(&susfs_mutex_lock_priority_uid_filter);
+
+	if (old_bitmap)
+		kfree_rcu(old_bitmap, rcu);
+
+out_free:
+	kfree(info);
+	return err;
+}
+
+bool susfs_is_priority_uid_filtered(uid_t uid)
+{
+	struct susfs_priority_uid_filter_bitmap *bitmap;
+	uid_t app_id = uid % 100000;
+
+	if (app_id < SUSFS_UID_FILTER_MIN_UID || app_id > SUSFS_UID_FILTER_MAX_UID)
+		return false;
+
+	bitmap = rcu_dereference(priority_uid_filter_bitmap);
+	if (likely(bitmap)) {
+		if (test_bit(app_id - SUSFS_UID_FILTER_MIN_UID, bitmap->bits))
+			return true;
+	}
+	return false;
+}
+#endif // #ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+
+/* avc log spoofing */
+int susfs_set_avc_log_spoofing(struct st_susfs_avc_log_spoofing *__user user_info)
+{
+	struct st_susfs_avc_log_spoofing info = {0};
+
+	if (copy_from_user(&info, user_info, sizeof(info)))
+		return -EFAULT;
+
+	if (info.enabled) {
+		if (!susfs_ksu_sid) {
+			if (security_secctx_to_secid("u:r:su:s0", strlen("u:r:su:s0"), &susfs_ksu_sid))
+				susfs_ksu_sid = 0;
+		}
+		static_branch_enable(&susfs_is_avc_log_spoofing_enabled);
+		SUSFS_LOGI("enabling susfs_avc_log_spoofing (ksu_sid=%u)\n", susfs_ksu_sid);
+	} else {
+		static_branch_disable(&susfs_is_avc_log_spoofing_enabled);
+		SUSFS_LOGI("disabling susfs_avc_log_spoofing\n");
+	}
+	return 0;
 }
 
 int susfs_handle_prctl(int option, unsigned long arg2, unsigned long arg3,
@@ -1122,6 +1268,12 @@ int susfs_handle_prctl(int option, unsigned long arg2, unsigned long arg3,
 #ifdef CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT
 		enabled_features |= (1 << 14);
 #endif
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+		enabled_features |= (1 << 15);
+#endif
+#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+		enabled_features |= (1 << 16);
+#endif
 		if (copy_to_user((void __user *)arg3, &enabled_features, sizeof(enabled_features)))
 			return -EFAULT;
 		if (arg5 && copy_to_user((void __user *)arg5, &error, sizeof(error)))
@@ -1161,6 +1313,37 @@ int susfs_handle_prctl(int option, unsigned long arg2, unsigned long arg3,
 		return 0;
 	}
 #endif
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+	case CMD_SUSFS_ADD_SUS_MAP: {
+		int error;
+		if (!access_ok(VERIFY_READ, (void __user *)arg3, sizeof(struct st_susfs_sus_map)))
+			return -EFAULT;
+		error = susfs_add_sus_map((struct st_susfs_sus_map __user *)arg3);
+		if (arg5 && copy_to_user((void __user *)arg5, &error, sizeof(error)))
+			return -EFAULT;
+		return 0;
+	}
+#endif
+#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+	case CMD_SUSFS_SET_PRIORITY_UID_FILTER: {
+		int error;
+		if (!access_ok(VERIFY_READ, (void __user *)arg3, sizeof(struct st_susfs_priority_uid_filter)))
+			return -EFAULT;
+		error = susfs_set_priority_uid_filter((struct st_susfs_priority_uid_filter __user *)arg3);
+		if (arg5 && copy_to_user((void __user *)arg5, &error, sizeof(error)))
+			return -EFAULT;
+		return 0;
+	}
+#endif
+	case CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING: {
+		int error;
+		if (!access_ok(VERIFY_READ, (void __user *)arg3, sizeof(struct st_susfs_avc_log_spoofing)))
+			return -EFAULT;
+		error = susfs_set_avc_log_spoofing((struct st_susfs_avc_log_spoofing __user *)arg3);
+		if (arg5 && copy_to_user((void __user *)arg5, &error, sizeof(error)))
+			return -EFAULT;
+		return 0;
+	}
 	default:
 		return -EINVAL;
 	}

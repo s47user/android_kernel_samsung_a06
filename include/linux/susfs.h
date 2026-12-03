@@ -122,6 +122,25 @@ struct st_sus_su {
 };
 #endif
 
+/* sus_map */
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+struct st_susfs_sus_map {
+	char                    target_pathname[SUSFS_MAX_LEN_PATHNAME];
+};
+#endif
+
+/* priority uid filter */
+#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+struct st_susfs_priority_uid_filter {
+	char                    uid_strings[4096];
+};
+#endif
+
+/* avc log spoofing */
+struct st_susfs_avc_log_spoofing {
+	bool                    enabled;
+};
+
 /***********************/
 /* FORWARD DECLARATION */
 /***********************/
@@ -183,6 +202,17 @@ struct filename* susfs_get_redirected_path(unsigned long ino);
 int susfs_get_sus_su_working_mode(void);
 int susfs_sus_su(struct st_sus_su* __user user_info);
 #endif
+/* sus_map */
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+int susfs_add_sus_map(struct st_susfs_sus_map* __user user_info);
+#endif
+/* priority uid filter */
+#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+int susfs_set_priority_uid_filter(struct st_susfs_priority_uid_filter* __user user_info);
+bool susfs_is_priority_uid_filtered(uid_t uid);
+#endif
+/* avc log spoofing */
+int susfs_set_avc_log_spoofing(struct st_susfs_avc_log_spoofing* __user user_info);
 /* susfs_init */
 void susfs_init(void);
 
