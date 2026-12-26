@@ -171,7 +171,7 @@ static void avc_dump_av(struct audit_buffer *ab, u16 tclass, u32 av)
  * @tsid: target security identifier
  * @tclass: target security class
  */
-#ifdef CONFIG_KSU_SUSFS
+#ifdef CONFIG_KSU_SUSFS_AVC_LOG_SPOOFING
 extern u32 susfs_ksu_sid;
 extern struct static_key_false susfs_is_avc_log_spoofing_enabled;
 #endif
@@ -191,7 +191,7 @@ static void avc_dump_query(struct audit_buffer *ab, struct selinux_state *state,
 		kfree(scontext);
 	}
 
-#ifdef CONFIG_KSU_SUSFS
+#ifdef CONFIG_KSU_SUSFS_AVC_LOG_SPOOFING
 	if (static_branch_unlikely(&susfs_is_avc_log_spoofing_enabled)) {
 		if (unlikely(susfs_ksu_sid && tsid == susfs_ksu_sid)) {
 			audit_log_format(ab, " tcontext=%s", "u:r:priv_app:s0:c512,c768");
@@ -206,7 +206,7 @@ static void avc_dump_query(struct audit_buffer *ab, struct selinux_state *state,
 		audit_log_format(ab, " tcontext=%s", scontext);
 		kfree(scontext);
 	}
-#ifdef CONFIG_KSU_SUSFS
+#ifdef CONFIG_KSU_SUSFS_AVC_LOG_SPOOFING
 susfs_skip_tsid:
 #endif
 

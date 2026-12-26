@@ -112,6 +112,10 @@ struct umount_tw {
 	struct callback_head cb;
 };
 
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH_LOOP
+extern void susfs_run_sus_path_loop(void);
+#endif
+
 static void umount_tw_func(struct callback_head *cb)
 {
 	struct umount_tw *tw = container_of(cb, struct umount_tw, cb);
@@ -127,6 +131,10 @@ static void umount_tw_func(struct callback_head *cb)
 
 #ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT
     susfs_try_umount_all(current_uid().val);
+#endif
+
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH_LOOP
+    susfs_run_sus_path_loop();
 #endif
 
 	revert_creds(saved);

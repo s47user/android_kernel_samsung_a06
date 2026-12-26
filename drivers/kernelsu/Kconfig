@@ -158,12 +158,54 @@ config KSU_SUSFS_SUS_MAP
     help
         - Allow hiding mmapped real file from /proc/<pid>/maps.
 
+config KSU_SUSFS_SUS_PATH_LOOP
+    bool "Enable to hide suspicious path in loop (re-applied on demand)"
+    depends on KSU_SUSFS_SUS_PATH
+    default y
+    help
+        - Allow adding paths to a persistent list that can be re-flagged with INODE_STATE_SUS_PATH when files or directories are recreated.
+
+config KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT
+    bool "Enable to hide KSU's default mounts automatically"
+    depends on KSU_SUSFS_SUS_MOUNT
+    default y
+    help
+        - Automatically add KSU's default mounts to sus_mount.
+
+config KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT
+    bool "Enable to hide suspicious bind mounts automatically"
+    depends on KSU_SUSFS_SUS_MOUNT
+    default y
+    help
+        - Automatically add bind mounts with non-legit peer group IDs to sus_mount.
+
+config KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT
+    bool "Enable to add bind mounts to KSU's try_umount automatically"
+    depends on KSU_SUSFS_TRY_UMOUNT
+    default y
+    help
+        - Automatically add bind mounts to try_umount list for non-root app processes.
+
+config KSU_SUSFS_HAS_MAGIC_MOUNT
+    bool "Enable if your KernelSU uses magic mount"
+    depends on KSU_SUSFS
+    default n
+    help
+        - Select this only if your KernelSU fork uses magic mount instead of overlayfs.
+
 config KSU_SUSFS_PRIORITY_UID_FILTER
     bool "Enable to hide target UIDs from getpriority/setpriority/ioprio_get/ioprio_set"
     depends on KSU_SUSFS
     default y
     help
         - Hide user-defined UIDs from getpriority/setpriority/ioprio_get/ioprio_set syscalls.
+
+config KSU_SUSFS_AVC_LOG_SPOOFING
+    bool "Enable to spoof tcontext in SELinux AVC denial logs for su domain"
+    depends on KSU_SUSFS
+    default y
+    help
+        - Spoof u:r:su:s0 target context in SELinux AVC logs to u:r:priv_app:s0:c512,c768 when enabled at runtime.
 
 endmenu
 

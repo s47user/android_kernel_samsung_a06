@@ -36,6 +36,13 @@ struct st_susfs_sus_path_hlist {
 	char                             target_pathname[SUSFS_MAX_LEN_PATHNAME];
 	struct hlist_node                node;
 };
+
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH_LOOP
+struct st_susfs_sus_path_list {
+	struct list_head                 list;
+	struct st_susfs_sus_path         info;
+};
+#endif
 #endif
 
 /* sus_mount */
@@ -147,6 +154,10 @@ struct st_susfs_avc_log_spoofing {
 /* sus_path */
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 int susfs_add_sus_path(struct st_susfs_sus_path* __user user_info);
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH_LOOP
+int susfs_add_sus_path_loop(struct st_susfs_sus_path* __user user_info);
+void susfs_run_sus_path_loop(void);
+#endif
 int susfs_sus_ino_for_filldir64(unsigned long ino);
 #endif
 /* sus_mount */
@@ -212,7 +223,9 @@ int susfs_set_priority_uid_filter(struct st_susfs_priority_uid_filter* __user us
 bool susfs_is_priority_uid_filtered(uid_t uid);
 #endif
 /* avc log spoofing */
+#ifdef CONFIG_KSU_SUSFS_AVC_LOG_SPOOFING
 int susfs_set_avc_log_spoofing(struct st_susfs_avc_log_spoofing* __user user_info);
+#endif
 /* susfs_init */
 void susfs_init(void);
 
