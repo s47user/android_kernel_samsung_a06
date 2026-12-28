@@ -6,6 +6,11 @@ on:
     paths-ignore:
       - '**.md'
       - 'LICENSE'
+  pull_request:
+    branches: [ "feat/susfs-hardened-4.19", "main" ]
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
   workflow_dispatch:
 
 jobs:
@@ -39,22 +44,26 @@ jobs:
           export CC=clang
           export CLANG_TRIPLE=aarch64-linux-gnu-
           export ANDROID_MAJOR_VERSION=r
+          export KBUILD_BUILD_USER=dpi
+          export KBUILD_BUILD_HOST=21DKGB11
           
-          make O=out a06_defconfig
-          make O=out -j$(nproc) KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y Image.gz
+          make O=out a06_defconfig LLVM=1 LLVM_IAS=1
+          make O=out -j$(nproc) LLVM=1 LLVM_IAS=1 KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y Image.gz Image
 
       - name: Verify Kernel Output
         run: |
-          if [ ! -f out/arch/arm64/boot/Image.gz ]; then
-            echo "Build failed: Image.gz not found!"
+          if [ ! -f out/arch/arm64/boot/Image.gz ] || [ ! -f out/arch/arm64/boot/Image ]; then
+            echo "Build failed: Image.gz or Image not found!"
             exit 1
           fi
           echo "Kernel compiled successfully!"
-          ls -lh out/arch/arm64/boot/Image.gz
+          ls -lh out/arch/arm64/boot/Image.gz out/arch/arm64/boot/Image
 
       - name: Upload Kernel Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: A06-Kernel-4.19-Image.gz
-          path: out/arch/arm64/boot/Image.gz
+          name: A06-Kernel-4.19-Image
+          path: |
+            out/arch/arm64/boot/Image.gz
+            out/arch/arm64/boot/Image
           retention-days: 14
